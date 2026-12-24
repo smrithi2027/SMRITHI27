@@ -1407,20 +1407,7 @@ function evsMatchHTML(fixture) {
 }
 
 function evsSearchMatch(fixture, needle) {
-  if (!needle) return true;
-  return [
-    fixture.team_one_name,
-    fixture.team_two_name,
-    fixture.round,
-    fixture.winner,
-    fixture.score,
-    categoryOf(fixture),
-    dayLabelFor(fixture),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(needle);
+  return !needle || matchesSearch(fixtureTerms(fixture), needle);
 }
 
 function evsResultsHTML(name) {
@@ -1429,66 +1416,18 @@ function evsResultsHTML(name) {
   const matches = fixtures.filter(
     (fixture) => fixturePhase(fixture) === "finished" && evsSearchMatch(fixture, needle),
   );
-  const results = resultsOfEvent(name).filter((result) => {
-    if (!needle) return true;
-    return [result.name, teamName(result.first_team_id), teamName(result.second_team_id), teamName(result.third_team_id)]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(needle);
-  });
+  const entry = entryOfLabel(name);
+  const honours = entry ? eventHonoursHTML(entry) : "";
+  if (matches.length) return honours + byDayHTML(entry?.base || name, matches, evsMatchHTML);
 
-  const ordered = matches.slice().sort((a, b) => {
-    const rank = { live: 0, finished: 1, upcoming: 2 };
-    return (
-      (rank[fixturePhase(a)] ?? 3) - (rank[fixturePhase(b)] ?? 3) ||
-      (a.sort_order || 0) - (b.sort_order || 0)
-    );
-  });
-
-  const matchesHTML = ordered.length
-    ? `<section class="evs-group">${ordered.map(evsMatchHTML).join("")}</section>`
-    : `<div class="evs-empty"><strong>${
-        needle ? "No match for this search" : "No matches yet"
-      }</strong><p>${
-        needle
-          ? `Nothing in ${escapeHTML(name)} matches “${escapeHTML(EVS.query)}”.`
-          : `The ${escapeHTML(name)} matches will appear here when they are added.`
-      }</p></div>`;
-
-  const podiumHTML = results.length
-    ? `<section class="evs-standings">
-        <h3 class="evs-group-title">Championship standings</h3>
-        ${results
-          .map(
-            (result) => `<div class="evs-result">
-              <div class="evs-result-head">
-                <h4>${escapeHTML(result.name)}</h4>
-                <span>Final</span>
-              </div>
-              ${[
-                { place: 1, label: "Champion", id: result.first_team_id },
-                { place: 2, label: "Runner-up", id: result.second_team_id },
-                { place: 3, label: "Third place", id: result.third_team_id },
-              ]
-                .filter((row) => teamName(row.id) !== "—")
-                .map(
-                  (row) => `<div class="podium-row is-${["first", "second", "third"][row.place - 1]}">
-                    <span class="podium-rank">${row.place === 1 ? EVS_ICONS.trophy : row.place}</span>
-                    <span class="podium-team">${escapeHTML(teamName(row.id))}</span>
-                    <span class="podium-label">${row.label}</span>
-                  </div>`,
-                )
-                .join("")}
-            </div>`,
-          )
-          .join("")}
-      </section>`
-    : "";
-
-  // The champion and the runner-up are shown in the Results section only, and
-  // only after the last match of this event is finished (see renderResults).
-  return matchesHTML;
+  if (honours && !needle) return honours;
+  return `${honours}<div class="evs-empty"><strong>${
+    needle ? "No match for this search" : "No results yet"
+  }</strong><p>${
+    needle
+      ? `Nothing in ${escapeHTML(name)} matches “${escapeHTML(EVS.query)}”.`
+      : `Finished ${escapeHTML(name)} matches will appear here.`
+  }</p></div>`;
 }
 
 function evsScheduleHTML(name) {
@@ -1545,7 +1484,9 @@ function evsOverviewHTML(name) {
 function renderEventSheet() {
   const group = groupOfKey(EVS.sport);
   if (!group) return;
-  if (!SHEET_CATEGORIES.includes(EVS.category)) {
+  if (!group.categories.length) {
+    EVS.category = "";
+  } else if (!SHEET_CATEGORIES.includes(EVS.category)) {
     EVS.category = group.categories[0] || "Women";
   }
   const name = labelForCategory(group, EVS.category);
@@ -1578,7 +1519,7 @@ function renderEventSheet() {
 
   const cats = $("#evsCats");
   if (cats) {
-    cats.innerHTML = SHEET_CATEGORIES.map(
+    cats.innerHTML = (group.categories.length ? SHEET_CATEGORIES : []).map(
       (value) => `<button type="button" class="evsheet-cat${
         EVS.category === value ? " is-active" : ""
       }" data-evs-cat="${escapeHTML(value)}" role="tab" aria-selected="${
@@ -2087,9 +2028,10 @@ function renderSportGrid() {
   const visible = groups.filter(
     (group) =>
       !needle ||
-      `${group.base} ${group.entries.map((entry) => entry.label).join(" ")}`
-        .toLowerCase()
-        .includes(needle),
+      matchesSearch(
+        [group.base, group.entries.map(entryTerms), group.fixtures.map(fixtureTerms)].flat(2),
+        needle,
+      ),
   );
   const count = $("#eventsSearchCount");
   if (count) {
@@ -2103,9 +2045,9 @@ function renderSportGrid() {
     return;
   }
   if (!visible.length) {
-    grid.innerHTML = `<div class="empty-state"><strong>No sport for “${escapeHTML(
+    grid.innerHTML = `<div class="empty-state"><strong>Nothing found for “${escapeHTML(
       state.eventsQuery,
-    )}”</strong>Try another sport name, or clear the search.</div>`;
+    )}”</strong>Try a college, player, sport or date, or clear the search.</div>`;
     return;
   }
 
@@ -2249,7 +2191,10 @@ function renderSportHub() {
       ...row,
       category: entryOfLabel(row.label)?.category || categoryOf(row.fixture),
     }))
-    .filter((row) => !category || row.category === category);
+    .filter((row) => !category || row.category === category)
+    .filter(
+      (row) => !state.eventsQuery?.trim() || matchesSearch(fixtureTerms(row.fixture), state.eventsQuery),
+    );
   const status = sportStatus(group);
   const views = [
     ["overview", "Overview"],
@@ -2372,29 +2317,13 @@ function sportViewHTML(group, entries, rows, category) {
     const finished = rows
       .filter((row) => fixturePhase(row.fixture) === "finished")
       .sort((a, b) => finishedOrder(b.fixture) - finishedOrder(a.fixture));
-    const podium = entries.flatMap((entry) => eventPodium(entry.label).map((place) => ({ entry, ...place })));
-    const championRows = (state.data?.champions || []).filter(
-      (row) =>
-        Number(row.visible ?? 1) !== 0 &&
-        baseNameOf(row.event_name).toLowerCase() === group.key &&
-        (!category || categoryOf(row) === category),
-    );
-    const parts = [];
-    if (championRows.length) {
-      parts.push(`<section class="rs-section"><h3 class="rs-heading">Sport champions</h3><div class="rs-champion-grid">${championRows
-        .map(
-          (row) => `<div class="rs-champion-card">
-            <p class="rs-champion-title">${escapeHTML([row.event_name, row.category].filter(Boolean).join(" · "))}</p>
-            <div class="rs-champion-row is-first"><span class="rs-champion-rank">${EVS_ICONS.trophy}</span><span class="rs-champion-team">${escapeHTML(teamName(row.champion_team_id))}</span><span class="rs-champion-label">Champion</span></div>
-            ${row.runner_team_id ? `<div class="rs-champion-row is-second"><span class="rs-champion-rank">2</span><span class="rs-champion-team">${escapeHTML(teamName(row.runner_team_id))}</span><span class="rs-champion-label">Runner-up</span></div>` : ""}
-          </div>`,
+    const honours = entries.map(eventHonoursHTML).join("");
+    const matches = finished.length
+      ? byDayHTML(group.base, finished.map((row) => row.fixture), (fixture) =>
+          resultCardHTML(finished.find((row) => row.fixture === fixture)),
         )
-        .join("")}</div></section>`);
-    }
-    if (finished.length) {
-      parts.push(`<section class="rs-section"><h3 class="rs-heading">Completed<small>${finished.length}</small></h3><div class="rs-cards">${finished.map(resultCardHTML).join("")}</div></section>`);
-    }
-    return parts.join("");
+      : "";
+    return honours + matches || `<p class="rs-event-empty">No results yet.</p>`;
   }
 
   const colleges = [...new Set(rows.flatMap((row) => [row.fixture.team_one_name, row.fixture.team_two_name]).filter(Boolean))];
@@ -2520,15 +2449,11 @@ function renderResultsRelated(query, needle) {
 
   const fixtures = (state.data?.fixtures || [])
     .filter((fixture) =>
-      [labelOfFixture(fixture), fixture.team_one_name, fixture.team_two_name, fixture.round]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
+      matchesSearch(fixtureTerms(fixture), needle),
     )
     .slice(0, 6);
   const teams = (state.data?.teams || [])
-    .filter((team) => String(team.name || "").toLowerCase().includes(needle))
+    .filter((team) => matchesSearch([team.name, team.short_name], needle))
     .slice(0, 6);
 
   const blocks = [];
@@ -2569,6 +2494,138 @@ function renderResultsRelated(query, needle) {
   box.querySelectorAll("[data-goto]").forEach((item) => {
     item.addEventListener("click", () => showSection(item.dataset.goto));
   });
+}
+
+/* ------------------------------ search ------------------------------
+   Every typed word must be found somewhere: team, college short name,
+   sport, round, venue, day, date, score, winner or player name. */
+const searchTokens = (value) =>
+  String(value ?? "").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+
+function matchesSearch(parts, query) {
+  const hay = searchTokens(parts.flat().filter(Boolean).join(" "));
+  return searchTokens(query).every((word) => hay.some((item) => item.startsWith(word)));
+}
+
+/* "KMC" also finds the college saved under its full name, and the reverse. */
+function teamTerms(id, text) {
+  const wanted = String(text || "").trim().toLowerCase();
+  const team = (state.data?.teams || []).find(
+    (item) =>
+      (id && item.id === id) ||
+      (wanted &&
+        [item.name, item.short_name].some((name) => String(name || "").trim().toLowerCase() === wanted)),
+  );
+  return [text, team?.name, team?.short_name];
+}
+
+function dateTerms(value) {
+  const date = parseDayDate(value);
+  if (!date) return [value];
+  return ["en-GB", "en-US"].flatMap((locale) => [
+    date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    date.toLocaleDateString(locale, { day: "numeric", month: "short" }),
+  ]);
+}
+
+function fixtureTerms(fixture) {
+  const label = labelOfFixture(fixture);
+  return [
+    label,
+    categoryOf(fixture),
+    teamTerms(fixture.team_one_id, fixture.team_one_name),
+    teamTerms(fixture.team_two_id, fixture.team_two_name),
+    teamTerms("", fixture.winner),
+    fixture.loser_name,
+    fixture.round,
+    fixture.score,
+    fixture.score_round,
+    fixture.score_detail,
+    fixture.pool_name,
+    fixture.match_no ? `match ${fixture.match_no}` : "",
+    fixture.time,
+    fixture.status,
+    fixturePhase(fixture),
+    dayLabelFor(fixture),
+    dateTerms(dayOfFixture(fixture)?.date),
+    eventMeta(label)?.venue,
+  ].flat();
+}
+
+function entryTerms(entry) {
+  const champion = championOfEntry(entry);
+  return [
+    entry.label,
+    catLabel(entry.category),
+    entry.meta?.venue,
+    entry.meta?.description,
+    teamTerms("", champion?.champion),
+    teamTerms("", champion?.runner),
+    winnerRowsOfEntry(entry).map((row) => [
+      row.award,
+      row.winner_name,
+      ...teamTerms(row.team_id, teamName(row.team_id, "")),
+    ]),
+    resultsOfEvent(entry.label).map((row) =>
+      [row.first_team_id, row.second_team_id, row.third_team_id].map((id) =>
+        teamTerms(id, teamName(id, "")),
+      ),
+    ),
+  ].flat(3);
+}
+
+/* Champion and individual winners, shown above the matches of an event. */
+function eventHonoursHTML(entry) {
+  const champion = championOfEntry(entry);
+  const awards = winnerRowsOfEntry(entry);
+  if (!champion && !awards.length) return "";
+  return `<div class="rs-honours" style="display:grid;gap:14px;margin-bottom:14px">
+    ${champion ? championCardHTML(entry, champion) : ""}
+    ${
+      awards.length
+        ? `<div class="rs-event-awards">
+            <h4 class="rs-event-sub">Individual winners</h4>
+            <div class="winner-grid">${awards.map(winnerCardHTML).join("")}</div>
+          </div>`
+        : ""
+    }
+  </div>`;
+}
+
+/* Matches under headings such as "Badminton · Day 1 · 20 March". */
+function byDayHTML(sport, fixtures, cardHTML) {
+  const days = new Map();
+  for (const fixture of fixtures) {
+    const key = dayOfFixture(fixture)?.id || "";
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(fixture);
+  }
+  const rank = (list) => {
+    const day = dayOfFixture(list[0]);
+    if (!day) return Number.MAX_SAFE_INTEGER;
+    return fixtureStamp(list[0]) || Number(day.sort_order || 0);
+  };
+  const clock = (row) => parseClock(row.time) ?? 24 * 60;
+  return [...days.values()]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((list) => {
+      const day = dayOfFixture(list[0]);
+      const date = parseDayDate(day?.date);
+      const title = [
+        sport,
+        day?.label || "Date to be announced",
+        date ? date.toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const sorted = list
+        .slice()
+        .sort((a, b) => clock(a) - clock(b) || (a.sort_order || 0) - (b.sort_order || 0));
+      return `<section class="rs-date"><h4 class="rs-date-title">${escapeHTML(title)}</h4><div class="rs-cards">${sorted
+        .map(cardHTML)
+        .join("")}</div></section>`;
+    })
+    .join("");
 }
 
 /* ---------------------------- results page --------------------------
@@ -2791,30 +2848,7 @@ function resultsRows() {
   }
 
   if (needle) {
-    rows = rows.filter((row) => {
-      const fixture = row.fixture;
-      return [
-        row.label,
-        row.group.base,
-        row.category,
-        fixture.team_one_name,
-        fixture.team_two_name,
-        fixture.round,
-        fixture.winner,
-        fixture.score,
-        fixture.score_round,
-        fixture.score_detail,
-        fixture.pool_name,
-        fixture.match_no,
-        fixture.loser_name,
-        dayLabelFor(fixture),
-        fixture.status,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(needle);
-    });
+    rows = rows.filter((row) => matchesSearch([row.group.base, fixtureTerms(row.fixture)].flat(), needle));
   }
 
   return { chosen, rows };
@@ -3060,18 +3094,8 @@ function resultsBlocks(chosen, rows, needle) {
       const champion = championOfEntry(entry);
       const awards = winnerRowsOfEntry(entry);
       if (!list.length && !champion && !awards.length) continue;
-      if (needle) {
-        const hay = [
-          group.base,
-          entry.category,
-          champion?.champion,
-          champion?.runner,
-          ...awards.map((row) => [row.award, row.winner_name, teamName(row.team_id, "")].join(" ")),
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!list.length && !hay.includes(needle)) continue;
+      if (needle && !list.length && !matchesSearch([group.base, entryTerms(entry)].flat(), needle)) {
+        continue;
       }
       blocks.push({ group, entry, list, champion, awards });
     }
@@ -3080,16 +3104,12 @@ function resultsBlocks(chosen, rows, needle) {
 }
 
 function resultBlockHTML(block) {
-  const { group, entry, list, champion, awards } = block;
-  const phaseOrder = { live: 0, upcoming: 1, finished: 2 };
-  const matches = list.slice().sort(
-    (a, b) =>
-      phaseOrder[fixturePhase(a.fixture)] - phaseOrder[fixturePhase(b.fixture)] ||
-      fixtureStamp(a.fixture) - fixtureStamp(b.fixture),
-  );
+  const { group, entry, list } = block;
+  const matches = list.map((row) => row.fixture);
+  const cardFor = (fixture) => resultCardHTML(list.find((row) => row.fixture === fixture));
   /* Closed at first. Only the reader opens an event block. A new filter
      shows every block closed again. */
-  const expanded = state.resultsOpen.has(entry.label);
+  const expanded = state.resultsOpen.has(entry.label) || Boolean(state.resultsQuery?.trim());
   return `<details class="rs-event" data-entry-key="${escapeHTML(entry.label)}"${expanded ? " open" : ""}>
     <summary class="rs-event-head">
       <span class="rs-event-icon">${sportIconHTML(group.base)}</span>
@@ -3101,19 +3121,11 @@ function resultBlockHTML(block) {
       <span class="rs-event-caret" aria-hidden="true">▾</span>
     </summary>
     <div class="rs-event-body">
+      ${eventHonoursHTML(entry)}
       ${
         matches.length
-          ? `<div class="rs-cards">${matches.map(resultCardHTML).join("")}</div>`
+          ? byDayHTML(group.base, matches, cardFor)
           : `<p class="rs-event-empty">No match added in this event yet.</p>`
-      }
-      ${champion ? championCardHTML(entry, champion) : ""}
-      ${
-        awards.length
-          ? `<div class="rs-event-awards">
-              <h4 class="rs-event-sub">Individual winners</h4>
-              <div class="winner-grid">${awards.map(winnerCardHTML).join("")}</div>
-            </div>`
-          : ""
       }
     </div>
   </details>`;
